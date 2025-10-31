@@ -1,78 +1,52 @@
 package com.example.empty
 
 import android.Manifest
-import android.content.ContentValues
 import android.content.pm.PackageManager
-import android.os.Build
+import android.graphics.SurfaceTexture
+import android.hardware.camera2.CameraAccessException
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.TotalCaptureResult
 import android.os.Bundle
 import android.os.Handler
-import android.os.Looper
-import android.provider.MediaStore
+import android.os.HandlerThread
 import android.util.Log
-import android.view.View
+import android.view.Surface
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.camera.core.Camera
-import androidx.camera.core.CameraSelector
-import androidx.camera.core.Preview
-import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.camera.video.MediaStoreOutputOptions
-import androidx.camera.video.Quality
-import androidx.camera.video.QualitySelector
-import androidx.camera.video.Recorder
-import androidx.camera.video.Recording
-import androidx.camera.video.VideoCapture
-import androidx.camera.video.VideoRecordEvent
-import androidx.core.content.ContextCompat
 import com.example.empty.databinding.ActivityVideoBinding
-import java.text.SimpleDateFormat
-import java.util.Locale
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
 
 /**
  * 录视频 Activity
- * 支持前后摄像头切换,3:4 画幅,录制音频
+ * 使用 OpenGL ES 实现实时滤镜预览
  *
- * 注意：视频滤镜功能需要使用 OpenGL ES 或 MediaCodec 进行实时处理，
- * CameraX 的 VideoCapture 不支持直接应用 ColorFilter。
- * 如果需要视频滤镜，推荐方案:
- * 1. 使用 OpenGL ES + CameraX Preview.Builder().setSurfaceProvider()
- * 2. 使用 MediaCodec 对视频流进行编码前处理
- * 3. 使用第三方库如 GPUImage
+ * 注意：OpenGL ES + 视频录制需要使用 MediaCodec 或 MediaRecorder 配合
+ * Surface 进行编码，实现较为复杂，当前版本仅实现预览功能
  */
 class VideoActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityVideoBinding
-    private var videoCapture: VideoCapture<Recorder>? = null
-    private var recording: Recording? = null
-    private var camera: Camera? = null
-    private var cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
-    private lateinit var cameraExecutor: ExecutorService
 
-    private var isRecording = false
-    private var recordingStartTime = 0L
-    private val handler = Handler(Looper.getMainLooper())
-    private val updateTimeRunnable = object : Runnable {
-        override fun run() {
-            if (isRecording) {
-                val elapsedTime = System.currentTimeMillis() - recordingStartTime
-                val seconds = (elapsedTime / 1000).toInt()
-                val minutes = seconds / 60
-                val remainingSeconds = seconds % 60
-                binding.tvRecordingTime.text = String.format("%02d:%02d", minutes, remainingSeconds)
-                handler.postDelayed(this, 500)
-            }
-        }
-    }
+    private var cameraDevice: CameraDevice? = null
+    private var captureSession: CameraCaptureSession? = null
+    private var backgroundThread: HandlerThread? = null
+    private var backgroundHandler: Handler? = null
+
+    private var cameraId = "0"
+    private var cameraFacing = CameraCharacteristics.LENS_FACING_BACK
+
+    private var currentFilter = FilterType.NONE
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { permissions ->
         val allGranted = permissions.entries.all { it.value }
         if (allGranted) {
-            startCamera()
+            openCamera()
         } else {
             Toast.makeText(this, R.string.permission_camera_required, Toast.LENGTH_SHORT).show()
             finish()
@@ -87,189 +61,193 @@ class VideoActivity : AppCompatActivity() {
         // 保持屏幕常亮
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
-        cameraExecutor = Executors.newSingleThreadExecutor()
-
-        if (hasRequiredPermissions()) {
-            startCamera()
-        } else {
-            requestPermissions()
-        }
-
         setupClickListeners()
     }
 
-    private fun setupClickListeners() {
-        binding.btnRecord.setOnClickListener {
-            if (isRecording) {
-                stopRecording()
-            } else {
-                startRecording()
-            }
-        }
+    override fun onResume() {
+        super.onResume()
+        startBackgroundThread()
 
-        binding.btnSwitchCamera.setOnClickListener {
-            if (!isRecording) {
-                switchCamera()
-            } else {
-                Toast.makeText(this, "录制中无法切换摄像头", Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
-
-    private fun hasRequiredPermissions(): Boolean {
-        val permissions = arrayOf(
-            Manifest.permission.CAMERA,
-            Manifest.permission.RECORD_AUDIO
-        )
-        return permissions.all { permission ->
-            ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
-        }
-    }
-
-    private fun requestPermissions() {
-        permissionLauncher.launch(
-            arrayOf(
-                Manifest.permission.CAMERA,
-                Manifest.permission.RECORD_AUDIO
-            )
-        )
-    }
-
-    private fun startCamera() {
-        val cameraProviderFuture = ProcessCameraProvider.getInstance(this)
-
-        cameraProviderFuture.addListener({
-            val cameraProvider = cameraProviderFuture.get()
-
-            // 预览
-            val preview = Preview.Builder()
-                .setTargetResolution(android.util.Size(720, 960)) // 3:4 画幅
-                .build()
-                .also {
-                    it.surfaceProvider = binding.previewView.surfaceProvider
-                }
-
-            // 视频捕获
-            val recorder = Recorder.Builder()
-                .setQualitySelector(QualitySelector.from(Quality.FHD))
-                .build()
-
-            videoCapture = VideoCapture.withOutput(recorder)
-
-            try {
-                // 解绑之前的用例
-                cameraProvider.unbindAll()
-
-                // 绑定用例到相机
-                camera = cameraProvider.bindToLifecycle(
-                    this,
-                    cameraSelector,
-                    preview,
-                    videoCapture
-                )
-
-            } catch (e: Exception) {
-                Log.e(TAG, "相机绑定失败", e)
-                Toast.makeText(this, R.string.error_camera_init, Toast.LENGTH_SHORT).show()
-            }
-
-        }, ContextCompat.getMainExecutor(this))
-    }
-
-    @android.annotation.SuppressLint("MissingPermission")
-    private fun startRecording() {
-        val videoCapture = videoCapture ?: return
-
-        // 创建文件名
-        val fileName = SimpleDateFormat(FILENAME_FORMAT, Locale.US)
-            .format(System.currentTimeMillis()) + ".mp4"
-
-        // 创建 MediaStore 内容值
-        val contentValues = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-            put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
-            if (Build.VERSION.SDK_INT > Build.VERSION_CODES.P) {
-                put(MediaStore.Video.Media.RELATIVE_PATH, "DCIM/Camera")
-            }
-        }
-
-        // 创建输出选项
-        val mediaStoreOutput = MediaStoreOutputOptions.Builder(
-            contentResolver,
-            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-        )
-            .setContentValues(contentValues)
-            .build()
-
-        // 开始录制
-        recording = videoCapture.output
-            .prepareRecording(this, mediaStoreOutput)
-            .withAudioEnabled()
-            .start(ContextCompat.getMainExecutor(this)) { event ->
-                when (event) {
-                    is VideoRecordEvent.Start -> {
-                        isRecording = true
-                        recordingStartTime = System.currentTimeMillis()
-                        binding.tvRecordingTime.visibility = View.VISIBLE
-                        binding.tvRecordingTime.text = "00:00"
-                        binding.btnRecord.setImageResource(android.R.drawable.ic_media_pause)
-                        binding.btnRecord.contentDescription = getString(R.string.stop_recording)
-                        binding.btnSwitchCamera.isEnabled = false
-                        handler.post(updateTimeRunnable)
-                        Log.d(TAG, "录制开始")
-                    }
-
-                    is VideoRecordEvent.Finalize -> {
-                        if (!event.hasError()) {
-                            Toast.makeText(
-                                this@VideoActivity,
-                                R.string.video_saved,
-                                Toast.LENGTH_SHORT
-                            ).show()
-                            Log.d(TAG, "视频保存成功: ${event.outputResults.outputUri}")
-                        } else {
-                            recording?.close()
-                            recording = null
-                            Log.e(TAG, "录制失败: ${event.cause}")
-                            Toast.makeText(
-                                this@VideoActivity,
-                                R.string.error_save_media,
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                        isRecording = false
-                        handler.removeCallbacks(updateTimeRunnable)
-                        binding.tvRecordingTime.visibility = View.GONE
-                        binding.btnRecord.setImageResource(android.R.drawable.ic_menu_camera)
-                        binding.btnRecord.contentDescription = getString(R.string.start_recording)
-                        binding.btnSwitchCamera.isEnabled = true
-                    }
-                }
-            }
-    }
-
-    private fun stopRecording() {
-        recording?.stop()
-        recording = null
-    }
-
-    private fun switchCamera() {
-        cameraSelector = if (cameraSelector == CameraSelector.DEFAULT_BACK_CAMERA) {
-            CameraSelector.DEFAULT_FRONT_CAMERA
+        if (binding.glSurfaceView.getSurfaceTexture() != null) {
+            requestPermissionsAndStart()
         } else {
-            CameraSelector.DEFAULT_BACK_CAMERA
+            binding.glSurfaceView.setSurfaceTextureListener {
+                requestPermissionsAndStart()
+            }
         }
-        startCamera()
+    }
+
+    override fun onPause() {
+        closeCamera()
+        stopBackgroundThread()
+        super.onPause()
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        handler.removeCallbacks(updateTimeRunnable)
-        cameraExecutor.shutdown()
+        binding.glSurfaceView.release()
+    }
+
+    private fun setupClickListeners() {
+        binding.btnRecord.setOnClickListener {
+            // TODO: 实现视频录制功能
+            Toast.makeText(this, "视频录制功能待实现", Toast.LENGTH_SHORT).show()
+        }
+
+        binding.btnSwitchCamera.setOnClickListener {
+            switchCamera()
+        }
+    }
+
+    private fun requestPermissionsAndStart() {
+        if (!hasRequiredPermissions()) {
+            permissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.CAMERA,
+                    Manifest.permission.RECORD_AUDIO
+                )
+            )
+        } else {
+            openCamera()
+        }
+    }
+
+    private fun hasRequiredPermissions(): Boolean {
+        return checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED &&
+                checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun startBackgroundThread() {
+        backgroundThread = HandlerThread("CameraBackground").also { it.start() }
+        backgroundHandler = Handler(backgroundThread!!.looper)
+    }
+
+    private fun stopBackgroundThread() {
+        backgroundThread?.quitSafely()
+        try {
+            backgroundThread?.join()
+            backgroundThread = null
+            backgroundHandler = null
+        } catch (e: InterruptedException) {
+            Log.e(TAG, "Error stopping background thread", e)
+        }
+    }
+
+    private fun openCamera() {
+        val manager = getSystemService(CAMERA_SERVICE) as CameraManager
+        try {
+            cameraId = getCameraId(manager, cameraFacing)
+
+            if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                return
+            }
+
+            manager.openCamera(cameraId, object : CameraDevice.StateCallback() {
+                override fun onOpened(camera: CameraDevice) {
+                    cameraDevice = camera
+                    createCameraPreviewSession()
+                }
+
+                override fun onDisconnected(camera: CameraDevice) {
+                    camera.close()
+                    cameraDevice = null
+                }
+
+                override fun onError(camera: CameraDevice, error: Int) {
+                    camera.close()
+                    cameraDevice = null
+                    Log.e(TAG, "Camera error: $error")
+                }
+            }, backgroundHandler)
+
+        } catch (e: CameraAccessException) {
+            Log.e(TAG, "Cannot access camera", e)
+        }
+    }
+
+    private fun getCameraId(manager: CameraManager, facing: Int): String {
+        for (cameraId in manager.cameraIdList) {
+            val characteristics = manager.getCameraCharacteristics(cameraId)
+            val cameraFacing = characteristics.get(CameraCharacteristics.LENS_FACING)
+            if (cameraFacing == facing) {
+                return cameraId
+            }
+        }
+        return manager.cameraIdList[0]
+    }
+
+    private fun createCameraPreviewSession() {
+        try {
+            val surfaceTexture = binding.glSurfaceView.getSurfaceTexture() ?: return
+            surfaceTexture.setDefaultBufferSize(720, 960)
+
+            val surface = Surface(surfaceTexture)
+
+            val captureRequestBuilder = cameraDevice!!.createCaptureRequest(
+                CameraDevice.TEMPLATE_PREVIEW
+            ).apply {
+                addTarget(surface)
+                set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+            }
+
+            cameraDevice!!.createCaptureSession(
+                listOf(surface),
+                object : CameraCaptureSession.StateCallback() {
+                    override fun onConfigured(session: CameraCaptureSession) {
+                        if (cameraDevice == null) return
+
+                        captureSession = session
+                        try {
+                            session.setRepeatingRequest(
+                                captureRequestBuilder.build(),
+                                object : CameraCaptureSession.CaptureCallback() {
+                                    override fun onCaptureCompleted(
+                                        session: CameraCaptureSession,
+                                        request: CaptureRequest,
+                                        result: TotalCaptureResult
+                                    ) {
+                                        binding.glSurfaceView.notifyFrameAvailable()
+                                    }
+                                },
+                                backgroundHandler
+                            )
+                        } catch (e: CameraAccessException) {
+                            Log.e(TAG, "Failed to start preview", e)
+                        }
+                    }
+
+                    override fun onConfigureFailed(session: CameraCaptureSession) {
+                        Log.e(TAG, "Failed to configure camera")
+                    }
+                },
+                backgroundHandler
+            )
+
+        } catch (e: CameraAccessException) {
+            Log.e(TAG, "Failed to create camera preview session", e)
+        }
+    }
+
+    private fun closeCamera() {
+        captureSession?.close()
+        captureSession = null
+
+        cameraDevice?.close()
+        cameraDevice = null
+    }
+
+    private fun switchCamera() {
+        cameraFacing = if (cameraFacing == CameraCharacteristics.LENS_FACING_BACK) {
+            CameraCharacteristics.LENS_FACING_FRONT
+        } else {
+            CameraCharacteristics.LENS_FACING_BACK
+        }
+
+        closeCamera()
+        openCamera()
     }
 
     companion object {
         private const val TAG = "VideoActivity"
-        private const val FILENAME_FORMAT = "yyyyMMdd_HHmmss"
     }
 }
