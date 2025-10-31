@@ -39,6 +39,20 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".PhotoActivity"
+            android:exported="false"
+            android:screenOrientation="portrait" />
+
+        <activity
+            android:name=".VideoActivity"
+            android:exported="false"
+            android:screenOrientation="portrait" />
+
+        <activity
+            android:name=".GalleryActivity"
+            android:exported="false" />
+
     </application>
 
 </manifest>

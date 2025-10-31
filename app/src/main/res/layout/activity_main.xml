@@ -5,8 +5,34 @@
     android:layout_height="match_parent"
     android:orientation="vertical"
     android:background="@color/white"
+    android:gravity="center"
+    android:padding="24dp"
     tools:context=".MainActivity">
 
-    
+    <Button
+        android:id="@+id/btnTakePhoto"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="16dp"
+        android:paddingVertical="16dp"
+        android:text="@string/btn_take_photo"
+        android:textSize="18sp" />
+
+    <Button
+        android:id="@+id/btnRecordVideo"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="16dp"
+        android:paddingVertical="16dp"
+        android:text="@string/btn_record_video"
+        android:textSize="18sp" />
+
+    <Button
+        android:id="@+id/btnViewGallery"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingVertical="16dp"
+        android:text="@string/btn_view_gallery"
+        android:textSize="18sp" />
 
 </LinearLayout>
