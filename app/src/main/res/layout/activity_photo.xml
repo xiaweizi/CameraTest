@@ -7,12 +7,12 @@
     android:background="@color/black"
     tools:context=".PhotoActivity">
 
-    <!-- 相机预览 -->
-    <androidx.camera.view.PreviewView
-        android:id="@+id/previewView"
+    <!-- 相机预览 (OpenGL) -->
+    <com.example.empty.gl.CameraGLSurfaceView
+        android:id="@+id/glSurfaceView"
         android:layout_width="0dp"
         android:layout_height="0dp"
-        app:layout_constraintBottom_toTopOf="@id/controlLayout"
+        app:layout_constraintBottom_toTopOf="@id/filterRecyclerView"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent" />

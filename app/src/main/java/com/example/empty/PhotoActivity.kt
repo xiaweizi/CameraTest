@@ -4,65 +4,59 @@ import android.Manifest
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Canvas
-import android.graphics.Paint
+import android.graphics.SurfaceTexture
+import android.hardware.camera2.CameraAccessException
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.TotalCaptureResult
+import android.media.ImageReader
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
 import android.provider.MediaStore
 import android.util.Log
-import android.view.ScaleGestureDetector
+import android.util.Size
+import android.view.Surface
 import android.view.View
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.camera.core.Camera
-import androidx.camera.core.CameraSelector
-import androidx.camera.core.ImageCapture
-import androidx.camera.core.ImageCaptureException
-import androidx.camera.core.ImageProxy
-import androidx.camera.core.Preview
-import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.bumptech.glide.Glide
 import com.example.empty.databinding.ActivityPhotoBinding
-import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Locale
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
 
 /**
  * 拍照 Activity
- * 支持前后摄像头切换,3:4 画幅
+ * 使用 OpenGL ES 实现实时滤镜预览和拍照
  */
 class PhotoActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityPhotoBinding
-    private var imageCapture: ImageCapture? = null
-    private var camera: Camera? = null
-    private var cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
-    private lateinit var cameraExecutor: ExecutorService
-
-    // 闪光灯模式: 0-关闭, 1-开启, 2-自动
-    private var flashMode = ImageCapture.FLASH_MODE_OFF
-
-    // 缩放相关
-    private lateinit var scaleGestureDetector: ScaleGestureDetector
-    private var currentZoom = 1f
-
-    // 滤镜相关
-    private var currentFilter = FilterType.NONE
     private lateinit var filterAdapter: FilterAdapter
-    private var sampleBitmap: Bitmap? = null
+
+    private var currentFilter = FilterType.NONE
+
+    private var cameraDevice: CameraDevice? = null
+    private var captureSession: CameraCaptureSession? = null
+    private var backgroundThread: HandlerThread? = null
+    private var backgroundHandler: Handler? = null
+    private var imageReader: ImageReader? = null
+
+    private var cameraId = "0" // 后置摄像头
+    private val cameraFacing = CameraCharacteristics.LENS_FACING_BACK
 
     private val cameraPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { isGranted ->
         if (isGranted) {
-            startCamera()
+            openCamera()
         } else {
             Toast.makeText(this, R.string.permission_camera_required, Toast.LENGTH_SHORT).show()
             finish()
@@ -77,61 +71,41 @@ class PhotoActivity : AppCompatActivity() {
         // 保持屏幕常亮
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
-        cameraExecutor = Executors.newSingleThreadExecutor()
-
-        // 初始化缩放手势检测器
-        scaleGestureDetector = ScaleGestureDetector(this, ScaleListener())
-
-        if (hasCameraPermission()) {
-            startCamera()
-        } else {
-            requestCameraPermission()
-        }
-
-        setupClickListeners()
-        setupTouchListener()
         setupFilterRecyclerView()
+        setupClickListeners()
     }
 
-    private fun setupClickListeners() {
-        binding.btnCapture.setOnClickListener {
-            takePhoto()
-        }
+    override fun onResume() {
+        super.onResume()
+        startBackgroundThread()
 
-        binding.btnSwitchCamera.setOnClickListener {
-            switchCamera()
-        }
-
-        // 闪光灯按钮
-        binding.btnFlash.setOnClickListener {
-            toggleFlashMode()
-        }
-
-        // 预览卡片点击跳转到相册
-        binding.cardPreview.setOnClickListener {
-            startActivity(Intent(this, GalleryActivity::class.java))
+        if (binding.glSurfaceView.getSurfaceTexture() != null) {
+            openCamera()
+        } else {
+            binding.glSurfaceView.setSurfaceTextureListener { surfaceTexture ->
+                openCamera()
+            }
         }
     }
 
-    private fun setupTouchListener() {
-        // 缩放手势
-        binding.previewView.setOnTouchListener { _, event ->
-            scaleGestureDetector.onTouchEvent(event)
-            true
-        }
+    override fun onPause() {
+        closeCamera()
+        stopBackgroundThread()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        binding.glSurfaceView.release()
+        filterAdapter.release()
     }
 
     private fun setupFilterRecyclerView() {
-        // 创建示例图片用于滤镜预览（渐变色彩图片）
-        sampleBitmap = createSampleBitmap()
-
-        // 初始化滤镜适配器
         filterAdapter = FilterAdapter(
-            filters = FilterType.entries,
-            sampleBitmap = sampleBitmap,
+            filters = FilterManager.getAllFilters(),
             onFilterSelected = { filterType ->
                 currentFilter = filterType
-                applyFilterToPreview()
+                binding.glSurfaceView.setFilter(filterType)
             }
         )
 
@@ -145,306 +119,157 @@ class PhotoActivity : AppCompatActivity() {
         }
     }
 
-    private fun createSampleBitmap(): Bitmap {
-        // 创建一个包含多种颜色的示例图片
-        val size = 200
-        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        val paint = Paint()
-
-        // 绘制彩色渐变
-        val colors = intArrayOf(
-            android.graphics.Color.RED,
-            android.graphics.Color.YELLOW,
-            android.graphics.Color.GREEN,
-            android.graphics.Color.CYAN,
-            android.graphics.Color.BLUE,
-            android.graphics.Color.MAGENTA
-        )
-
-        val sectionHeight = size / colors.size
-        for (i in colors.indices) {
-            paint.color = colors[i]
-            canvas.drawRect(
-                0f,
-                (i * sectionHeight).toFloat(),
-                size.toFloat(),
-                ((i + 1) * sectionHeight).toFloat(),
-                paint
-            )
+    private fun setupClickListeners() {
+        binding.btnCapture.setOnClickListener {
+            takePhoto()
         }
 
-        return bitmap
+        binding.btnSwitchCamera.setOnClickListener {
+            // TODO: 实现前后摄像头切换
+            Toast.makeText(this, "切换摄像头功能待实现", Toast.LENGTH_SHORT).show()
+        }
+
+        binding.btnFlash.setOnClickListener {
+            // TODO: 实现闪光灯功能
+            Toast.makeText(this, "闪光灯功能待实现", Toast.LENGTH_SHORT).show()
+        }
+
+        binding.cardPreview.setOnClickListener {
+            startActivity(Intent(this, GalleryActivity::class.java))
+        }
     }
 
-    private fun applyFilterToPreview() {
-        // 注意: CameraX Preview 不支持直接应用 ColorFilter
-        // 这里只是记录当前选择的滤镜，在拍照时应用
-        // 如果需要实时预览滤镜效果，需要使用 GLSurfaceView 或其他方案
-        Log.d(TAG, "当前滤镜: ${currentFilter.displayName}")
+    private fun startBackgroundThread() {
+        backgroundThread = HandlerThread("CameraBackground").also { it.start() }
+        backgroundHandler = Handler(backgroundThread!!.looper)
     }
 
-    private fun hasCameraPermission(): Boolean {
-        return ContextCompat.checkSelfPermission(
-            this,
-            Manifest.permission.CAMERA
-        ) == PackageManager.PERMISSION_GRANTED
+    private fun stopBackgroundThread() {
+        backgroundThread?.quitSafely()
+        try {
+            backgroundThread?.join()
+            backgroundThread = null
+            backgroundHandler = null
+        } catch (e: InterruptedException) {
+            Log.e(TAG, "Error stopping background thread", e)
+        }
     }
 
-    private fun requestCameraPermission() {
-        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-    }
+    private fun openCamera() {
+        if (!hasCameraPermission()) {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            return
+        }
 
-    private fun startCamera() {
-        val cameraProviderFuture = ProcessCameraProvider.getInstance(this)
+        val manager = getSystemService(CAMERA_SERVICE) as CameraManager
+        try {
+            cameraId = getCameraId(manager, cameraFacing)
 
-        cameraProviderFuture.addListener({
-            val cameraProvider = cameraProviderFuture.get()
-
-            // 预览
-            val preview = Preview.Builder()
-                .setTargetResolution(android.util.Size(720, 960)) // 3:4 画幅
-                .build()
-                .also {
-                    it.surfaceProvider = binding.previewView.surfaceProvider
+            manager.openCamera(cameraId, object : CameraDevice.StateCallback() {
+                override fun onOpened(camera: CameraDevice) {
+                    cameraDevice = camera
+                    createCameraPreviewSession()
                 }
 
-            // 图片捕获
-            imageCapture = ImageCapture.Builder()
-                .setTargetResolution(android.util.Size(2160, 2880)) // 3:4 画幅,更高分辨率
-                .setFlashMode(flashMode)
-                .build()
+                override fun onDisconnected(camera: CameraDevice) {
+                    camera.close()
+                    cameraDevice = null
+                }
 
-            try {
-                // 解绑之前的用例
-                cameraProvider.unbindAll()
+                override fun onError(camera: CameraDevice, error: Int) {
+                    camera.close()
+                    cameraDevice = null
+                    Log.e(TAG, "Camera error: $error")
+                }
+            }, backgroundHandler)
 
-                // 绑定用例到相机
-                camera = cameraProvider.bindToLifecycle(
-                    this,
-                    cameraSelector,
-                    preview,
-                    imageCapture
-                )
+        } catch (e: CameraAccessException) {
+            Log.e(TAG, "Cannot access camera", e)
+        }
+    }
 
-                // 更新UI状态
-                updateFlashButton()
+    private fun getCameraId(manager: CameraManager, facing: Int): String {
+        for (cameraId in manager.cameraIdList) {
+            val characteristics = manager.getCameraCharacteristics(cameraId)
+            val cameraFacing = characteristics.get(CameraCharacteristics.LENS_FACING)
+            if (cameraFacing == facing) {
+                return cameraId
+            }
+        }
+        return manager.cameraIdList[0]
+    }
 
-            } catch (e: Exception) {
-                Log.e(TAG, "相机绑定失败", e)
-                Toast.makeText(this, R.string.error_camera_init, Toast.LENGTH_SHORT).show()
+    private fun createCameraPreviewSession() {
+        try {
+            val surfaceTexture = binding.glSurfaceView.getSurfaceTexture() ?: return
+            surfaceTexture.setDefaultBufferSize(720, 960)
+
+            val surface = Surface(surfaceTexture)
+
+            val captureRequestBuilder = cameraDevice!!.createCaptureRequest(
+                CameraDevice.TEMPLATE_PREVIEW
+            ).apply {
+                addTarget(surface)
+                set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
             }
 
-        }, ContextCompat.getMainExecutor(this))
+            cameraDevice!!.createCaptureSession(
+                listOf(surface),
+                object : CameraCaptureSession.StateCallback() {
+                    override fun onConfigured(session: CameraCaptureSession) {
+                        if (cameraDevice == null) return
+
+                        captureSession = session
+                        try {
+                            session.setRepeatingRequest(
+                                captureRequestBuilder.build(),
+                                object : CameraCaptureSession.CaptureCallback() {
+                                    override fun onCaptureCompleted(
+                                        session: CameraCaptureSession,
+                                        request: CaptureRequest,
+                                        result: TotalCaptureResult
+                                    ) {
+                                        // 通知 GLSurfaceView 有新帧
+                                        binding.glSurfaceView.notifyFrameAvailable()
+                                    }
+                                },
+                                backgroundHandler
+                            )
+                        } catch (e: CameraAccessException) {
+                            Log.e(TAG, "Failed to start preview", e)
+                        }
+                    }
+
+                    override fun onConfigureFailed(session: CameraCaptureSession) {
+                        Log.e(TAG, "Failed to configure camera")
+                    }
+                },
+                backgroundHandler
+            )
+
+        } catch (e: CameraAccessException) {
+            Log.e(TAG, "Failed to create camera preview session", e)
+        }
     }
 
-    private fun toggleFlashMode() {
-        flashMode = when (flashMode) {
-            ImageCapture.FLASH_MODE_OFF -> ImageCapture.FLASH_MODE_ON
-            ImageCapture.FLASH_MODE_ON -> ImageCapture.FLASH_MODE_AUTO
-            else -> ImageCapture.FLASH_MODE_OFF
-        }
-        imageCapture?.flashMode = flashMode
-        updateFlashButton()
-    }
+    private fun closeCamera() {
+        captureSession?.close()
+        captureSession = null
 
-    private fun updateFlashButton() {
-        val iconRes = when (flashMode) {
-            ImageCapture.FLASH_MODE_ON -> android.R.drawable.ic_menu_day
-            ImageCapture.FLASH_MODE_AUTO -> android.R.drawable.ic_menu_info_details
-            else -> android.R.drawable.ic_menu_close_clear_cancel
-        }
-        binding.btnFlash.setImageResource(iconRes)
+        cameraDevice?.close()
+        cameraDevice = null
+
+        imageReader?.close()
+        imageReader = null
     }
 
     private fun takePhoto() {
-        val imageCapture = imageCapture ?: return
-
-        // 如果有滤镜，使用内存方式拍照
-        if (currentFilter != FilterType.NONE) {
-            imageCapture.takePicture(
-                ContextCompat.getMainExecutor(this),
-                object : ImageCapture.OnImageCapturedCallback() {
-                    override fun onCaptureSuccess(image: ImageProxy) {
-                        // 将 ImageProxy 转换为 Bitmap
-                        val bitmap = imageProxyToBitmap(image)
-                        image.close()
-
-                        // 应用滤镜
-                        val filteredBitmap = FilterManager.applyFilter(bitmap, currentFilter)
-
-                        // 保存到 MediaStore
-                        saveFilteredPhoto(filteredBitmap)
-                    }
-
-                    override fun onError(exception: ImageCaptureException) {
-                        Log.e(TAG, "拍照失败", exception)
-                        Toast.makeText(
-                            this@PhotoActivity,
-                            R.string.error_save_media,
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                }
-            )
-        } else {
-            // 无滤镜，直接保存文件
-            takePhotoWithoutFilter()
-        }
+        // TODO: 实现拍照功能（从 OpenGL 渲染结果读取像素）
+        Toast.makeText(this, "拍照功能待实现", Toast.LENGTH_SHORT).show()
     }
 
-    private fun takePhotoWithoutFilter() {
-        val imageCapture = imageCapture ?: return
-
-        // 创建文件名
-        val fileName = SimpleDateFormat(FILENAME_FORMAT, Locale.US)
-            .format(System.currentTimeMillis()) + ".jpg"
-
-        // 创建 MediaStore 内容值
-        val contentValues = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-            put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
-            if (Build.VERSION.SDK_INT > Build.VERSION_CODES.P) {
-                put(MediaStore.Images.Media.RELATIVE_PATH, "DCIM/Camera")
-            }
-        }
-
-        // 创建输出选项
-        val outputOptions = ImageCapture.OutputFileOptions
-            .Builder(
-                contentResolver,
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                contentValues
-            )
-            .build()
-
-        // 拍照
-        imageCapture.takePicture(
-            outputOptions,
-            ContextCompat.getMainExecutor(this),
-            object : ImageCapture.OnImageSavedCallback {
-                override fun onImageSaved(output: ImageCapture.OutputFileResults) {
-                    Toast.makeText(
-                        this@PhotoActivity,
-                        R.string.photo_saved,
-                        Toast.LENGTH_SHORT
-                    ).show()
-                    Log.d(TAG, "照片保存成功: ${output.savedUri}")
-
-                    // 显示预览
-                    output.savedUri?.let { uri ->
-                        showPhotoPreview(uri)
-                    }
-                }
-
-                override fun onError(exception: ImageCaptureException) {
-                    Log.e(TAG, "拍照失败", exception)
-                    Toast.makeText(
-                        this@PhotoActivity,
-                        R.string.error_save_media,
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-            }
-        )
-    }
-
-    private fun imageProxyToBitmap(image: ImageProxy): Bitmap {
-        val buffer = image.planes[0].buffer
-        val bytes = ByteArray(buffer.remaining())
-        buffer.get(bytes)
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-    }
-
-    private fun saveFilteredPhoto(bitmap: Bitmap) {
-        cameraExecutor.execute {
-            try {
-                // 创建文件名
-                val fileName = SimpleDateFormat(FILENAME_FORMAT, Locale.US)
-                    .format(System.currentTimeMillis()) + ".jpg"
-
-                // 创建 MediaStore 内容值
-                val contentValues = ContentValues().apply {
-                    put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-                    put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
-                    if (Build.VERSION.SDK_INT > Build.VERSION_CODES.P) {
-                        put(MediaStore.Images.Media.RELATIVE_PATH, "DCIM/Camera")
-                    }
-                }
-
-                // 插入到 MediaStore
-                val uri = contentResolver.insert(
-                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                    contentValues
-                )
-
-                uri?.let {
-                    contentResolver.openOutputStream(it)?.use { outputStream ->
-                        bitmap.compress(Bitmap.CompressFormat.JPEG, 95, outputStream)
-                    }
-
-                    runOnUiThread {
-                        Toast.makeText(
-                            this@PhotoActivity,
-                            R.string.photo_saved,
-                            Toast.LENGTH_SHORT
-                        ).show()
-                        showPhotoPreview(it)
-                    }
-
-                    Log.d(TAG, "滤镜照片保存成功: $it")
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "保存滤镜照片失败", e)
-                runOnUiThread {
-                    Toast.makeText(
-                        this@PhotoActivity,
-                        R.string.error_save_media,
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-            }
-        }
-    }
-
-    private fun showPhotoPreview(uri: android.net.Uri) {
-        // 使用 Glide 加载照片到预览区
-        Glide.with(this)
-            .load(uri)
-            .into(binding.ivPreview)
-
-        // 显示预览卡片
-        binding.cardPreview.visibility = View.VISIBLE
-    }
-
-    private fun switchCamera() {
-        cameraSelector = if (cameraSelector == CameraSelector.DEFAULT_BACK_CAMERA) {
-            CameraSelector.DEFAULT_FRONT_CAMERA
-        } else {
-            CameraSelector.DEFAULT_BACK_CAMERA
-        }
-        startCamera()
-    }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        cameraExecutor.shutdown()
-        sampleBitmap?.recycle()
-        sampleBitmap = null
-    }
-
-    // 缩放手势监听器
-    private inner class ScaleListener : ScaleGestureDetector.SimpleOnScaleGestureListener() {
-        override fun onScale(detector: ScaleGestureDetector): Boolean {
-            camera?.let {
-                val newZoom = currentZoom * detector.scaleFactor
-                currentZoom = newZoom.coerceIn(0.5f, 10f)
-                it.cameraControl.setLinearZoom(
-                    (currentZoom - 0.5f) / 9.5f // 将0.5-10转换为0-1
-                )
-            }
-            return true
-        }
+    private fun hasCameraPermission(): Boolean {
+        return checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
     }
 
     companion object {
