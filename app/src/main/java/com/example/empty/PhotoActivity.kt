@@ -51,6 +51,9 @@ class PhotoActivity : AppCompatActivity() {
         binding = ActivityPhotoBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
+        // 保持屏幕常亮
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
         cameraExecutor = Executors.newSingleThreadExecutor()
 
         if (hasCameraPermission()) {

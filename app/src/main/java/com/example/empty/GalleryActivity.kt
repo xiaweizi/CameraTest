@@ -27,6 +27,8 @@ class GalleryActivity : AppCompatActivity() {
         binding = ActivityGalleryBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
+        title = getString(R.string.gallery_title)
+
         setupRecyclerView()
         loadMedia()
     }

@@ -77,6 +77,9 @@ class VideoActivity : AppCompatActivity() {
         binding = ActivityVideoBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
+        // 保持屏幕常亮
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
         cameraExecutor = Executors.newSingleThreadExecutor()
 
         if (hasRequiredPermissions()) {
@@ -166,6 +169,7 @@ class VideoActivity : AppCompatActivity() {
         }, ContextCompat.getMainExecutor(this))
     }
 
+    @android.annotation.SuppressLint("MissingPermission")
     private fun startRecording() {
         val videoCapture = videoCapture ?: return
 
