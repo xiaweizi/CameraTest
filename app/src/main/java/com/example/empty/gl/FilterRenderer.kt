@@ -1,5 +1,6 @@
 package com.example.empty.gl
 
+import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
@@ -50,6 +51,14 @@ class FilterRenderer : GLSurfaceView.Renderer {
     // 转换矩阵（用于相机预览方向调整）
     private val transformMatrix = FloatArray(16)
 
+    // 视口尺寸
+    private var viewWidth = 0
+    private var viewHeight = 0
+
+    // 拍照相关
+    private var captureNextFrame = false
+    private var captureCallback: ((Bitmap) -> Unit)? = null
+
     init {
         // 初始化顶点缓冲
         vertexBuffer = ByteBuffer.allocateDirect(vertexCoords.size * 4)
@@ -76,6 +85,14 @@ class FilterRenderer : GLSurfaceView.Renderer {
 
     fun getSurfaceTexture(): SurfaceTexture? = surfaceTexture
 
+    /**
+     * 请求捕获下一帧
+     */
+    fun captureFrame(callback: (Bitmap) -> Unit) {
+        captureCallback = callback
+        captureNextFrame = true
+    }
+
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         GLES20.glClearColor(0.0f, 0.0f, 0.0f, 1.0f)
 
@@ -100,6 +117,8 @@ class FilterRenderer : GLSurfaceView.Renderer {
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
         GLES20.glViewport(0, 0, width, height)
+        viewWidth = width
+        viewHeight = height
         GLUtil.checkGLError("onSurfaceChanged")
     }
 
@@ -155,7 +174,51 @@ class FilterRenderer : GLSurfaceView.Renderer {
         GLES20.glDisableVertexAttribArray(aPositionLocation)
         GLES20.glDisableVertexAttribArray(aTextureCoordLocation)
 
+        // 如果需要捕获帧
+        if (captureNextFrame && captureCallback != null) {
+            val bitmap = captureFrameBuffer()
+            captureCallback?.invoke(bitmap)
+            captureCallback = null
+            captureNextFrame = false
+        }
+
         GLUtil.checkGLError("onDrawFrame")
+    }
+
+    /**
+     * 从帧缓冲读取像素并转换为 Bitmap
+     */
+    private fun captureFrameBuffer(): Bitmap {
+        val pixelBuffer = ByteBuffer.allocateDirect(viewWidth * viewHeight * 4)
+        pixelBuffer.order(ByteOrder.nativeOrder())
+
+        GLES20.glReadPixels(
+            0, 0, viewWidth, viewHeight,
+            GLES20.GL_RGBA,
+            GLES20.GL_UNSIGNED_BYTE,
+            pixelBuffer
+        )
+
+        // 创建 Bitmap
+        val bitmap = Bitmap.createBitmap(viewWidth, viewHeight, Bitmap.Config.ARGB_8888)
+        pixelBuffer.rewind()
+        bitmap.copyPixelsFromBuffer(pixelBuffer)
+
+        // OpenGL 的坐标系是倒置的，需要翻转
+        return flipBitmap(bitmap)
+    }
+
+    /**
+     * 垂直翻转 Bitmap
+     */
+    private fun flipBitmap(source: Bitmap): Bitmap {
+        val matrix = android.graphics.Matrix()
+        matrix.postScale(1f, -1f, source.width / 2f, source.height / 2f)
+        val flipped = Bitmap.createBitmap(
+            source, 0, 0, source.width, source.height, matrix, true
+        )
+        source.recycle()
+        return flipped
     }
 
     private fun createCameraTexture(): Int {

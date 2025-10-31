@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCaptureSession
@@ -50,7 +51,7 @@ class PhotoActivity : AppCompatActivity() {
     private var imageReader: ImageReader? = null
 
     private var cameraId = "0" // 后置摄像头
-    private val cameraFacing = CameraCharacteristics.LENS_FACING_BACK
+    private var cameraFacing = CameraCharacteristics.LENS_FACING_BACK
 
     private val cameraPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -125,8 +126,7 @@ class PhotoActivity : AppCompatActivity() {
         }
 
         binding.btnSwitchCamera.setOnClickListener {
-            // TODO: 实现前后摄像头切换
-            Toast.makeText(this, "切换摄像头功能待实现", Toast.LENGTH_SHORT).show()
+            switchCamera()
         }
 
         binding.btnFlash.setOnClickListener {
@@ -264,8 +264,86 @@ class PhotoActivity : AppCompatActivity() {
     }
 
     private fun takePhoto() {
-        // TODO: 实现拍照功能（从 OpenGL 渲染结果读取像素）
-        Toast.makeText(this, "拍照功能待实现", Toast.LENGTH_SHORT).show()
+        binding.glSurfaceView.capturePhoto { bitmap ->
+            // 在后台线程保存
+            Thread {
+                saveBitmapToMediaStore(bitmap)
+            }.start()
+        }
+    }
+
+    private fun saveBitmapToMediaStore(bitmap: Bitmap) {
+        try {
+            // 创建文件名
+            val fileName = SimpleDateFormat(FILENAME_FORMAT, Locale.US)
+                .format(System.currentTimeMillis()) + ".jpg"
+
+            // 创建 MediaStore 内容值
+            val contentValues = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+                if (Build.VERSION.SDK_INT > Build.VERSION_CODES.P) {
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "DCIM/Camera")
+                }
+            }
+
+            // 插入到 MediaStore
+            val uri = contentResolver.insert(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                contentValues
+            )
+
+            uri?.let {
+                contentResolver.openOutputStream(it)?.use { outputStream ->
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 95, outputStream)
+                }
+
+                runOnUiThread {
+                    Toast.makeText(
+                        this@PhotoActivity,
+                        R.string.photo_saved,
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    showPhotoPreview(it)
+                }
+
+                Log.d(TAG, "照片保存成功: $it")
+            }
+
+            bitmap.recycle()
+        } catch (e: Exception) {
+            Log.e(TAG, "保存照片失败", e)
+            runOnUiThread {
+                Toast.makeText(
+                    this@PhotoActivity,
+                    R.string.error_save_media,
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    private fun showPhotoPreview(uri: android.net.Uri) {
+        // 使用 Glide 加载照片到预览区
+        Glide.with(this)
+            .load(uri)
+            .into(binding.ivPreview)
+
+        // 显示预览卡片
+        binding.cardPreview.visibility = View.VISIBLE
+    }
+
+    private fun switchCamera() {
+        // 切换摄像头
+        cameraFacing = if (cameraFacing == CameraCharacteristics.LENS_FACING_BACK) {
+            CameraCharacteristics.LENS_FACING_FRONT
+        } else {
+            CameraCharacteristics.LENS_FACING_BACK
+        }
+
+        // 关闭当前相机并重新打开
+        closeCamera()
+        openCamera()
     }
 
     private fun hasCameraPermission(): Boolean {

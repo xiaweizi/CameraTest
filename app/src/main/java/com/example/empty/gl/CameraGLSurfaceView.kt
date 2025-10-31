@@ -1,6 +1,7 @@
 package com.example.empty.gl
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
 import android.opengl.GLSurfaceView
 import android.util.AttributeSet
@@ -63,6 +64,16 @@ class CameraGLSurfaceView @JvmOverloads constructor(
      * 请求渲染
      */
     fun notifyFrameAvailable() {
+        requestRender()
+    }
+
+    /**
+     * 拍照 - 捕获当前帧
+     */
+    fun capturePhoto(callback: (Bitmap) -> Unit) {
+        queueEvent {
+            renderer.captureFrame(callback)
+        }
         requestRender()
     }
 
