@@ -16,6 +16,8 @@
     <string name="flash_on">开启</string>
     <string name="flash_off">关闭</string>
     <string name="zoom_level">缩放: %.1fx</string>
+    <string name="filter_preview">滤镜预览</string>
+    <string name="filter_none">原图</string>
 
     <!-- VideoActivity -->
     <string name="start_recording">开始录制</string>

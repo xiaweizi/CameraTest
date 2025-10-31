@@ -34,6 +34,13 @@ import java.util.concurrent.Executors
 /**
  * 录视频 Activity
  * 支持前后摄像头切换,3:4 画幅,录制音频
+ *
+ * 注意：视频滤镜功能需要使用 OpenGL ES 或 MediaCodec 进行实时处理，
+ * CameraX 的 VideoCapture 不支持直接应用 ColorFilter。
+ * 如果需要视频滤镜，推荐方案:
+ * 1. 使用 OpenGL ES + CameraX Preview.Builder().setSurfaceProvider()
+ * 2. 使用 MediaCodec 对视频流进行编码前处理
+ * 3. 使用第三方库如 GPUImage
  */
 class VideoActivity : AppCompatActivity() {
 
