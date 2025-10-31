@@ -309,24 +309,78 @@ class VideoActivity : AppCompatActivity() {
             val outputFile = createVideoFile()
 
             // 创建视频录制器
-            videoRecorder = VideoRecorder(outputFile, 720, 960).apply {
+            val recorderSurfaceTexture = VideoRecorder(outputFile, 720, 960).apply {
                 setFilter(currentFilter)
-                prepare()
-                startRecording()
+                videoRecorder = this
+            }.prepare()
+
+            // 重新创建 CameraSession,添加录制器的 Surface
+            recorderSurfaceTexture.setDefaultBufferSize(720, 960)
+            val recorderSurface = Surface(recorderSurfaceTexture)
+
+            val previewSurfaceTexture = binding.glSurfaceView.getSurfaceTexture() ?: return
+            previewSurfaceTexture.setDefaultBufferSize(720, 960)
+            val previewSurface = Surface(previewSurfaceTexture)
+
+            val captureRequestBuilder = cameraDevice!!.createCaptureRequest(
+                CameraDevice.TEMPLATE_RECORD
+            ).apply {
+                addTarget(previewSurface)
+                addTarget(recorderSurface)
+                set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
             }
 
-            isRecording = true
-            recordingStartTime = System.currentTimeMillis()
+            cameraDevice!!.createCaptureSession(
+                listOf(previewSurface, recorderSurface),
+                object : CameraCaptureSession.StateCallback() {
+                    override fun onConfigured(session: CameraCaptureSession) {
+                        if (cameraDevice == null) return
 
-            // 更新 UI
-            binding.tvRecordingTime.visibility = View.VISIBLE
-            binding.tvRecordingTime.text = "00:00"
-            binding.btnRecord.setImageResource(android.R.drawable.ic_media_pause)
-            binding.btnSwitchCamera.isEnabled = false
+                        captureSession = session
+                        try {
+                            session.setRepeatingRequest(
+                                captureRequestBuilder.build(),
+                                object : CameraCaptureSession.CaptureCallback() {
+                                    override fun onCaptureCompleted(
+                                        session: CameraCaptureSession,
+                                        request: CaptureRequest,
+                                        result: TotalCaptureResult
+                                    ) {
+                                        binding.glSurfaceView.notifyFrameAvailable()
+                                    }
+                                },
+                                backgroundHandler
+                            )
 
-            updateTimeHandler.post(updateTimeRunnable)
+                            // 启动录制
+                            videoRecorder?.startRecording()
 
-            Log.d(TAG, "Recording started")
+                            isRecording = true
+                            recordingStartTime = System.currentTimeMillis()
+
+                            // 更新 UI
+                            runOnUiThread {
+                                binding.tvRecordingTime.visibility = View.VISIBLE
+                                binding.tvRecordingTime.text = "00:00"
+                                binding.btnRecord.setImageResource(android.R.drawable.ic_media_pause)
+                                binding.btnSwitchCamera.isEnabled = false
+                            }
+
+                            updateTimeHandler.post(updateTimeRunnable)
+
+                            Log.d(TAG, "Recording started")
+                        } catch (e: CameraAccessException) {
+                            Log.e(TAG, "Failed to start recording session", e)
+                        }
+                    }
+
+                    override fun onConfigureFailed(session: CameraCaptureSession) {
+                        Log.e(TAG, "Failed to configure recording session")
+                    }
+                },
+                backgroundHandler
+            )
+
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start recording", e)
             Toast.makeText(this, "录制失败: ${e.message}", Toast.LENGTH_SHORT).show()
@@ -338,27 +392,29 @@ class VideoActivity : AppCompatActivity() {
 
         videoRecorder?.stopRecording()
 
-        // 等待录制完成
-        Thread.sleep(200)
+        backgroundHandler?.post {
+            // 等待录制完成
+            Thread.sleep(200)
 
-        val outputFile = videoRecorder?.let {
-            // 保存文件引用以便后续移动到 MediaStore
-            null // TODO: 需要在 VideoRecorder 中保存文件路径
+            videoRecorder?.release()
+            videoRecorder = null
+
+            // 重新创建预览 session (只有预览,没有录制)
+            createCameraPreviewSession()
+
+            // 更新 UI
+            runOnUiThread {
+                binding.tvRecordingTime.visibility = View.GONE
+                binding.btnRecord.setImageResource(android.R.drawable.ic_menu_camera)
+                binding.btnSwitchCamera.isEnabled = true
+
+                updateTimeHandler.removeCallbacks(updateTimeRunnable)
+
+                Toast.makeText(this, R.string.video_saved, Toast.LENGTH_SHORT).show()
+            }
+
+            Log.d(TAG, "Recording stopped")
         }
-
-        videoRecorder?.release()
-        videoRecorder = null
-
-        // 更新 UI
-        binding.tvRecordingTime.visibility = View.GONE
-        binding.btnRecord.setImageResource(android.R.drawable.ic_menu_camera)
-        binding.btnSwitchCamera.isEnabled = true
-
-        updateTimeHandler.removeCallbacks(updateTimeRunnable)
-
-        Toast.makeText(this, R.string.video_saved, Toast.LENGTH_SHORT).show()
-
-        Log.d(TAG, "Recording stopped")
     }
 
     private fun createVideoFile(): File {

@@ -48,10 +48,10 @@ class OffscreenRenderer(
     )
 
     private val textureCoords = floatArrayOf(
+        1.0f, 0.0f,  // 旋转90度
+        1.0f, 1.0f,
         0.0f, 0.0f,
-        1.0f, 0.0f,
-        0.0f, 1.0f,
-        1.0f, 1.0f
+        0.0f, 1.0f
     )
 
     private var vertexBuffer: FloatBuffer

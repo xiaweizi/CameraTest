@@ -28,12 +28,12 @@ class FilterRenderer : GLSurfaceView.Renderer {
         1.0f, 1.0f     // 右上
     )
 
-    // 纹理坐标（相机纹理需要翻转）
+    // 纹理坐标（旋转90度以适配竖屏相机）
     private val textureCoords = floatArrayOf(
-        0.0f, 0.0f,  // 左下
-        1.0f, 0.0f,  // 右下
-        0.0f, 1.0f,  // 左上
-        1.0f, 1.0f   // 右上
+        1.0f, 0.0f,  // 右下 -> 左下
+        1.0f, 1.0f,  // 右上 -> 右下
+        0.0f, 0.0f,  // 左下 -> 左上
+        0.0f, 1.0f   // 左上 -> 右上
     )
 
     private var vertexBuffer: FloatBuffer
