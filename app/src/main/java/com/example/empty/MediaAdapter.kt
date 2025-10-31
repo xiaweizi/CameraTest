@@ -13,7 +13,8 @@ import com.example.empty.databinding.ItemMediaBinding
  * 媒体列表适配器
  */
 class MediaAdapter(
-    private val onItemClick: (MediaItem) -> Unit
+    private val onItemClick: (MediaItem) -> Unit,
+    private val onItemLongClick: (MediaItem) -> Unit
 ) : ListAdapter<MediaItem, MediaAdapter.MediaViewHolder>(MediaDiffCallback()) {
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): MediaViewHolder {
@@ -22,7 +23,7 @@ class MediaAdapter(
             parent,
             false
         )
-        return MediaViewHolder(binding, onItemClick)
+        return MediaViewHolder(binding, onItemClick, onItemLongClick)
     }
 
     override fun onBindViewHolder(holder: MediaViewHolder, position: Int) {
@@ -31,7 +32,8 @@ class MediaAdapter(
 
     class MediaViewHolder(
         private val binding: ItemMediaBinding,
-        private val onItemClick: (MediaItem) -> Unit
+        private val onItemClick: (MediaItem) -> Unit,
+        private val onItemLongClick: (MediaItem) -> Unit
     ) : RecyclerView.ViewHolder(binding.root) {
 
         fun bind(item: MediaItem) {
@@ -47,6 +49,12 @@ class MediaAdapter(
             // 设置点击事件
             binding.root.setOnClickListener {
                 onItemClick(item)
+            }
+
+            // 设置长按事件
+            binding.root.setOnLongClickListener {
+                onItemLongClick(item)
+                true
             }
         }
     }

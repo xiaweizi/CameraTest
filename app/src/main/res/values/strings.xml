@@ -11,6 +11,11 @@
     <string name="switch_camera">切换摄像头</string>
     <string name="take_photo">拍照</string>
     <string name="photo_saved">照片已保存</string>
+    <string name="flash_mode">闪光灯</string>
+    <string name="flash_auto">自动</string>
+    <string name="flash_on">开启</string>
+    <string name="flash_off">关闭</string>
+    <string name="zoom_level">缩放: %.1fx</string>
 
     <!-- VideoActivity -->
     <string name="start_recording">开始录制</string>
@@ -21,6 +26,11 @@
     <!-- GalleryActivity -->
     <string name="gallery_title">相册</string>
     <string name="no_media">暂无媒体文件</string>
+    <string name="delete_media">删除</string>
+    <string name="delete_confirm">确认删除这个文件吗?</string>
+    <string name="delete_success">删除成功</string>
+    <string name="delete_failed">删除失败</string>
+    <string name="cancel">取消</string>
 
     <!-- Permissions -->
     <string name="permission_camera_required">需要相机权限才能拍照</string>

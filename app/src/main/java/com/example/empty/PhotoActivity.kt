@@ -2,11 +2,14 @@ package com.example.empty
 
 import android.Manifest
 import android.content.ContentValues
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
 import android.util.Log
+import android.view.ScaleGestureDetector
+import android.view.View
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -17,6 +20,7 @@ import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
+import com.bumptech.glide.Glide
 import com.example.empty.databinding.ActivityPhotoBinding
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -34,6 +38,13 @@ class PhotoActivity : AppCompatActivity() {
     private var camera: Camera? = null
     private var cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
     private lateinit var cameraExecutor: ExecutorService
+
+    // 闪光灯模式: 0-关闭, 1-开启, 2-自动
+    private var flashMode = ImageCapture.FLASH_MODE_OFF
+
+    // 缩放相关
+    private lateinit var scaleGestureDetector: ScaleGestureDetector
+    private var currentZoom = 1f
 
     private val cameraPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -56,6 +67,9 @@ class PhotoActivity : AppCompatActivity() {
 
         cameraExecutor = Executors.newSingleThreadExecutor()
 
+        // 初始化缩放手势检测器
+        scaleGestureDetector = ScaleGestureDetector(this, ScaleListener())
+
         if (hasCameraPermission()) {
             startCamera()
         } else {
@@ -63,6 +77,7 @@ class PhotoActivity : AppCompatActivity() {
         }
 
         setupClickListeners()
+        setupTouchListener()
     }
 
     private fun setupClickListeners() {
@@ -72,6 +87,24 @@ class PhotoActivity : AppCompatActivity() {
 
         binding.btnSwitchCamera.setOnClickListener {
             switchCamera()
+        }
+
+        // 闪光灯按钮
+        binding.btnFlash.setOnClickListener {
+            toggleFlashMode()
+        }
+
+        // 预览卡片点击跳转到相册
+        binding.cardPreview.setOnClickListener {
+            startActivity(Intent(this, GalleryActivity::class.java))
+        }
+    }
+
+    private fun setupTouchListener() {
+        // 缩放手势
+        binding.previewView.setOnTouchListener { _, event ->
+            scaleGestureDetector.onTouchEvent(event)
+            true
         }
     }
 
@@ -103,6 +136,7 @@ class PhotoActivity : AppCompatActivity() {
             // 图片捕获
             imageCapture = ImageCapture.Builder()
                 .setTargetResolution(android.util.Size(2160, 2880)) // 3:4 画幅,更高分辨率
+                .setFlashMode(flashMode)
                 .build()
 
             try {
@@ -117,12 +151,34 @@ class PhotoActivity : AppCompatActivity() {
                     imageCapture
                 )
 
+                // 更新UI状态
+                updateFlashButton()
+
             } catch (e: Exception) {
                 Log.e(TAG, "相机绑定失败", e)
                 Toast.makeText(this, R.string.error_camera_init, Toast.LENGTH_SHORT).show()
             }
 
         }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun toggleFlashMode() {
+        flashMode = when (flashMode) {
+            ImageCapture.FLASH_MODE_OFF -> ImageCapture.FLASH_MODE_ON
+            ImageCapture.FLASH_MODE_ON -> ImageCapture.FLASH_MODE_AUTO
+            else -> ImageCapture.FLASH_MODE_OFF
+        }
+        imageCapture?.flashMode = flashMode
+        updateFlashButton()
+    }
+
+    private fun updateFlashButton() {
+        val iconRes = when (flashMode) {
+            ImageCapture.FLASH_MODE_ON -> android.R.drawable.ic_menu_day
+            ImageCapture.FLASH_MODE_AUTO -> android.R.drawable.ic_menu_info_details
+            else -> android.R.drawable.ic_menu_close_clear_cancel
+        }
+        binding.btnFlash.setImageResource(iconRes)
     }
 
     private fun takePhoto() {
@@ -162,6 +218,11 @@ class PhotoActivity : AppCompatActivity() {
                         Toast.LENGTH_SHORT
                     ).show()
                     Log.d(TAG, "照片保存成功: ${output.savedUri}")
+
+                    // 显示预览
+                    output.savedUri?.let { uri ->
+                        showPhotoPreview(uri)
+                    }
                 }
 
                 override fun onError(exception: ImageCaptureException) {
@@ -176,6 +237,16 @@ class PhotoActivity : AppCompatActivity() {
         )
     }
 
+    private fun showPhotoPreview(uri: android.net.Uri) {
+        // 使用 Glide 加载照片到预览区
+        Glide.with(this)
+            .load(uri)
+            .into(binding.ivPreview)
+
+        // 显示预览卡片
+        binding.cardPreview.visibility = View.VISIBLE
+    }
+
     private fun switchCamera() {
         cameraSelector = if (cameraSelector == CameraSelector.DEFAULT_BACK_CAMERA) {
             CameraSelector.DEFAULT_FRONT_CAMERA
@@ -188,6 +259,20 @@ class PhotoActivity : AppCompatActivity() {
     override fun onDestroy() {
         super.onDestroy()
         cameraExecutor.shutdown()
+    }
+
+    // 缩放手势监听器
+    private inner class ScaleListener : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScale(detector: ScaleGestureDetector): Boolean {
+            camera?.let {
+                val newZoom = currentZoom * detector.scaleFactor
+                currentZoom = newZoom.coerceIn(0.5f, 10f)
+                it.cameraControl.setLinearZoom(
+                    (currentZoom - 0.5f) / 9.5f // 将0.5-10转换为0-1
+                )
+            }
+            return true
+        }
     }
 
     companion object {

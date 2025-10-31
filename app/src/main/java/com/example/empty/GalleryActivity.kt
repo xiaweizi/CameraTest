@@ -7,6 +7,7 @@ import android.provider.MediaStore
 import android.util.Log
 import android.view.View
 import android.view.WindowManager
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.recyclerview.widget.GridLayoutManager
 import com.bumptech.glide.Glide
@@ -34,9 +35,14 @@ class GalleryActivity : AppCompatActivity() {
     }
 
     private fun setupRecyclerView() {
-        adapter = MediaAdapter { mediaItem ->
-            showMediaPreview(mediaItem)
-        }
+        adapter = MediaAdapter(
+            onItemClick = { mediaItem ->
+                showMediaPreview(mediaItem)
+            },
+            onItemLongClick = { mediaItem ->
+                showDeleteDialog(mediaItem)
+            }
+        )
 
         binding.recyclerView.apply {
             layoutManager = GridLayoutManager(this@GalleryActivity, 3)
@@ -175,6 +181,39 @@ class GalleryActivity : AppCompatActivity() {
         }
 
         dialog.show()
+    }
+
+    private fun showDeleteDialog(mediaItem: MediaItem) {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.delete_media)
+            .setMessage(R.string.delete_confirm)
+            .setPositiveButton(R.string.delete_media) { _, _ ->
+                deleteMedia(mediaItem)
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun deleteMedia(mediaItem: MediaItem) {
+        try {
+            val deletedRows = contentResolver.delete(mediaItem.uri, null, null)
+            if (deletedRows > 0) {
+                android.widget.Toast.makeText(this, R.string.delete_success, android.widget.Toast.LENGTH_SHORT).show()
+                // 重新加载媒体列表
+                loadMedia()
+                Log.d(TAG, "删除成功: ${mediaItem.uri}")
+            } else {
+                android.widget.Toast.makeText(this, R.string.delete_failed, android.widget.Toast.LENGTH_SHORT).show()
+                Log.e(TAG, "删除失败: 没有删除任何行")
+            }
+        } catch (e: SecurityException) {
+            // Android 11+ 需要用户授权删除
+            Log.e(TAG, "删除失败: 需要用户授权", e)
+            android.widget.Toast.makeText(this, R.string.delete_failed, android.widget.Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            Log.e(TAG, "删除失败", e)
+            android.widget.Toast.makeText(this, R.string.delete_failed, android.widget.Toast.LENGTH_SHORT).show()
+        }
     }
 
     companion object {
